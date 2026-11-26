@@ -336,6 +336,18 @@ pub const PlainDate = struct {
         return (try regulate(ymd.year, ymd.month, ymd.day, .reject)).withCalendar(@tagName(self.calendar));
     }
 
+    pub fn addUnchecked(self: PlainDate, d: Duration, overflow: Overflow) TemporalError!PlainDate {
+        try @import("duration.zig").validate(d);
+        const stepped = if (self.calendar == .iso8601) try addISODate(self.iso_year, self.iso_month, self.iso_day, @intCast(@import("duration.zig").integer(d.years)), @intCast(@import("duration.zig").integer(d.months)), overflow) else try calendars.add(self.calendar, self.asYMD(), @intCast(@import("duration.zig").integer(d.years)), @intCast(@import("duration.zig").integer(d.months)), overflow == .constrain);
+        const days_from_time: i64 = @intCast(@divTrunc(d.totalTimeNanoseconds(), 86_400_000_000_000));
+        const extra_days: i64 = @as(i64, @intCast(@import("duration.zig").integer(d.weeks))) * 7 + days_from_time;
+        const epoch_day = iso_calendar.toEpochDay(stepped.year, stepped.month, stepped.day) + extra_days;
+        const ymd = iso_calendar.fromEpochDay(epoch_day);
+        var res: PlainDate = .{ .iso_year = ymd.year, .iso_month = ymd.month, .iso_day = ymd.day };
+        if (self.calendar != .iso8601) res = try res.withCalendar(@tagName(self.calendar));
+        return res;
+    }
+
     pub fn subtract(self: PlainDate, d: Duration, overflow: Overflow) TemporalError!PlainDate {
         return self.add(d.negated(), overflow);
     }

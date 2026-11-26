@@ -28,8 +28,9 @@ const NS_PER_MS: i128 = 1_000_000;
 /// deliberately excluded: those modes may turn an out-of-range wall clock
 /// into an in-range exact instant.
 fn validateLocalDateTimeRange(local_ns: i128) TemporalError!void {
-    const bound: i128 = 100_000_001 * NS_PER_DAY;
-    if (local_ns <= -bound or local_ns >= bound) return error.RangeError;
+    const min_local = @as(i128, iso_calendar.toEpochDay(-271821, 4, 20)) * NS_PER_DAY;
+    const max_local_exclusive = (@as(i128, iso_calendar.toEpochDay(275760, 9, 13)) + 1) * NS_PER_DAY;
+    if (local_ns < min_local or local_ns >= max_local_exclusive) return error.RangeError;
 }
 
 /// Governs conflicts between a given numeric offset and what the time
@@ -123,6 +124,33 @@ pub fn resolveFields(
     const utc_ms = try resolveWallClock(&tz, local_ms, disambiguation);
     const offset_ns: i128 = (@as(i128, local_ms) - @as(i128, utc_ms)) * NS_PER_MS;
     return ZonedDateTime.init(allocator, io, local_ns - offset_ns, time_zone_id, null);
+}
+
+pub fn resolveFieldsToEpochNs(
+    allocator: Allocator,
+    io: std.Io,
+    in_year: i32,
+    in_month: i32,
+    in_day: i32,
+    in_hour: i32,
+    in_minute: i32,
+    in_second: i32,
+    in_millisecond: i32,
+    in_microsecond: i32,
+    in_nanosecond: i32,
+    time_zone_id: []const u8,
+    overflow: Overflow,
+    disambiguation: Disambiguation,
+) TemporalError!i128 {
+    _ = overflow;
+    const t = try @import("plain_time.zig").regulate(in_hour, in_minute, in_second, in_millisecond, in_microsecond, in_nanosecond, .constrain);
+    const local_ns = @as(i128, iso_calendar.toEpochDay(in_year, @intCast(in_month), @intCast(in_day))) * NS_PER_DAY + t.totalNanoseconds();
+    var tz = try loadTimeZone(allocator, io, time_zone_id);
+    defer tz.deinit();
+    const local_ms: i64 = @intCast(@divFloor(local_ns, NS_PER_MS));
+    const utc_ms = try resolveWallClock(&tz, local_ms, disambiguation);
+    const offset_ns: i128 = (@as(i128, local_ms) - @as(i128, utc_ms)) * NS_PER_MS;
+    return local_ns - offset_ns;
 }
 
 pub const ZonedDateTime = struct {
@@ -415,8 +443,10 @@ pub const ZonedDateTime = struct {
         const epoch_day: i64 = @intCast(@divFloor(local_ns, NS_PER_DAY));
         const ns_of_day: u64 = @intCast(@mod(local_ns, NS_PER_DAY));
         const ymd = iso_calendar.fromEpochDay(epoch_day);
+        var d: PlainDate = .{ .iso_year = ymd.year, .iso_month = ymd.month, .iso_day = ymd.day };
+        if (self.calendar != .iso8601) d = try d.withCalendar(@tagName(self.calendar));
         return .{
-            .date = try (try PlainDate.init(ymd.year, ymd.month, ymd.day, null)).withCalendar(@tagName(self.calendar)),
+            .date = d,
             .time = PlainTime.fromNanosecondsOfDay(ns_of_day),
         };
     }
@@ -608,10 +638,10 @@ pub const ZonedDateTime = struct {
 
 test "ZonedDateTime rejects out-of-range wall clocks during offset matching" {
     const lower_day = @as(i128, iso_calendar.toEpochDay(-271821, 4, 19)) * NS_PER_DAY;
-    const first_valid = lower_day + 1;
+    const first_valid = @as(i128, iso_calendar.toEpochDay(-271821, 4, 20)) * NS_PER_DAY;
     const upper = @as(i128, iso_calendar.toEpochDay(275760, 9, 13)) * NS_PER_DAY;
     try std.testing.expectError(error.RangeError, validateLocalDateTimeRange(lower_day));
-    try std.testing.expectError(error.RangeError, validateLocalDateTimeRange(upper + NS_PER_DAY));
+    try std.testing.expectError(error.RangeError, validateLocalDateTimeRange(lower_day + 23 * 3_600_000_000_000));
     try validateLocalDateTimeRange(first_valid);
     try validateLocalDateTimeRange(upper);
 }

@@ -402,6 +402,26 @@ pub const Duration = struct {
                 }
                 return .{};
             }
+            if (!self.hasCalendarUnits() and self.days == 0 and !isCalendarOnlyUnit(largest) and !isCalendarOnlyUnit(smallest)) {
+                switch (rt) {
+                    .plainDate => |pd| {
+                        const start_pdt: plain_date_time.PlainDateTime = .{ .date = pd };
+                        _ = try start_pdt.add(self, .constrain);
+                    },
+                    .plainDateTime => |pdt| {
+                        _ = try pdt.add(self, .constrain);
+                    },
+                    .zonedDateTime => |zdt| {
+                        const end_zdt = try zdt.add(options.allocator, options.io orelse return error.TypeError, self, .constrain);
+                        if (largest != .day and smallest != .day) {
+                            const quantum = nsPerUnitFor(smallest);
+                            const rounded = rounding.roundRatioToIncrement(self.totalTimeNanoseconds(), quantum, options.roundingIncrement, options.roundingMode) * quantum;
+                            return fromNanosecondsAtRank(rounded, rankFromUnit(largest));
+                        }
+                        _ = end_zdt;
+                    },
+                }
+            }
             const start = try anchor(rt, options.allocator, options.io);
             const target = try endpoint(self, rt, options.allocator, options.io);
             const rel = @import("relative.zig");
@@ -437,8 +457,10 @@ pub const Duration = struct {
             if (self.blank()) {
                 if (rt == .zonedDateTime) {
                     const zdt = rt.zonedDateTime;
-                    if (@backingInt(options.unit) >= @backingInt(rounding.Unit.day)) {
+                    if (@backingInt(options.unit) > @backingInt(rounding.Unit.day)) {
                         _ = try zdt.hoursInDay(options.allocator, options.io orelse return error.TypeError);
+                    } else if (options.unit == .day) {
+                        _ = try zdt.add(options.allocator, options.io orelse return error.TypeError, .{ .days = 1 }, .constrain);
                     } else {
                         const start = try anchor(rt, options.allocator, options.io);
                         var step_d: Duration = .{};
@@ -452,6 +474,23 @@ pub const Duration = struct {
                     }
                 }
                 return 0;
+            }
+            if (!self.hasCalendarUnits() and self.days == 0 and !isCalendarOnlyUnit(options.unit)) {
+                switch (rt) {
+                    .plainDate => |pd| {
+                        const start_pdt: plain_date_time.PlainDateTime = .{ .date = pd };
+                        _ = try start_pdt.add(self, .constrain);
+                    },
+                    .plainDateTime => |pdt| {
+                        _ = try pdt.add(self, .constrain);
+                    },
+                    .zonedDateTime => |zdt| {
+                        _ = try zdt.add(options.allocator, options.io orelse return error.TypeError, self, .constrain);
+                        if (options.unit != .day) {
+                            return @floatCast(@as(f128, @floatFromInt(self.totalTimeNanoseconds())) / @as(f128, @floatFromInt(nsPerUnitFor(options.unit))));
+                        }
+                    },
+                }
             }
             const start = try anchor(rt, options.allocator, options.io);
             const target = try endpoint(self, rt, options.allocator, options.io);

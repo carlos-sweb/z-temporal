@@ -17,7 +17,16 @@ pub fn epoch(dt: PDT, ctx: Context) E!i128 {
     }
     return @as(i128, cal.toEpochDay(dt.date.iso_year, dt.date.iso_month, dt.date.iso_day)) * day_ns + dt.time.totalNanoseconds();
 }
+fn epochUnchecked(dt: PDT, ctx: Context) E!i128 {
+    if (ctx.zone) |zone| {
+        return @import("zoned_date_time.zig").resolveFieldsToEpochNs(ctx.allocator, ctx.io.?, dt.date.iso_year, dt.date.iso_month, dt.date.iso_day, dt.time.hour, dt.time.minute, dt.time.second, dt.time.millisecond, dt.time.microsecond, dt.time.nanosecond, zone, .constrain, .compatible);
+    }
+    return @as(i128, cal.toEpochDay(dt.date.iso_year, dt.date.iso_month, dt.date.iso_day)) * day_ns + dt.time.totalNanoseconds();
+}
 fn at(start: PDT, d: D, ctx: Context) E!i128 {
+    if (ctx.zone != null) {
+        return epochUnchecked(.{ .date = try start.date.addUnchecked(d, .constrain), .time = start.time }, ctx);
+    }
     return epoch(.{ .date = try start.date.add(d, .constrain), .time = start.time }, ctx);
 }
 fn dateOnly(d: D) D {
@@ -33,7 +42,7 @@ pub fn rawDifference(start: PDT, end: PDT, origin: i128, target: i128, largest: 
     while (true) : (adjustment += 1) {
         const ymd = cal.fromEpochDay(end_day);
         const intermediate: PDT = .{ .date = .{ .iso_year = ymd.year, .iso_month = ymd.month, .iso_day = ymd.day, .calendar = start.date.calendar }, .time = start.time };
-        remaining = target - try epoch(intermediate, ctx);
+        remaining = target - try epochUnchecked(intermediate, ctx);
         if (remaining == 0 or (remaining > 0) == (sign > 0)) break;
         if (adjustment >= 2) return error.RangeError;
         end_day -= sign;
