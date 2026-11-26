@@ -397,7 +397,7 @@ pub const Duration = struct {
         if (options.roundingIncrement != 1 and isCalendarRoundingUnit(smallest) and largest != smallest) return error.RangeError;
         if (options.relativeTo) |rt| {
             if (self.blank()) {
-                if (rt == .zonedDateTime and @backingInt(smallest) > @backingInt(rounding.Unit.day)) {
+                if (rt == .zonedDateTime and @backingInt(largest) <= @backingInt(rounding.Unit.day) and @backingInt(smallest) >= @backingInt(rounding.Unit.day)) {
                     _ = try rt.zonedDateTime.hoursInDay(options.allocator, options.io orelse return error.TypeError);
                 }
                 return .{};
@@ -406,9 +406,11 @@ pub const Duration = struct {
                 switch (rt) {
                     .plainDate => |pd| {
                         const start_pdt: plain_date_time.PlainDateTime = .{ .date = pd };
+                        try start_pdt.validate();
                         _ = try start_pdt.add(self, .constrain);
                     },
                     .plainDateTime => |pdt| {
+                        try pdt.validate();
                         _ = try pdt.add(self, .constrain);
                     },
                     .zonedDateTime => |zdt| {
@@ -457,11 +459,9 @@ pub const Duration = struct {
             if (self.blank()) {
                 if (rt == .zonedDateTime) {
                     const zdt = rt.zonedDateTime;
-                    if (@backingInt(options.unit) > @backingInt(rounding.Unit.day)) {
+                    if (options.unit == .day) {
                         _ = try zdt.hoursInDay(options.allocator, options.io orelse return error.TypeError);
-                    } else if (options.unit == .day) {
-                        _ = try zdt.add(options.allocator, options.io orelse return error.TypeError, .{ .days = 1 }, .constrain);
-                    } else {
+                    } else if (@backingInt(options.unit) < @backingInt(rounding.Unit.day)) {
                         const start = try anchor(rt, options.allocator, options.io);
                         var step_d: Duration = .{};
                         switch (options.unit) {
@@ -479,9 +479,11 @@ pub const Duration = struct {
                 switch (rt) {
                     .plainDate => |pd| {
                         const start_pdt: plain_date_time.PlainDateTime = .{ .date = pd };
+                        try start_pdt.validate();
                         _ = try start_pdt.add(self, .constrain);
                     },
                     .plainDateTime => |pdt| {
+                        try pdt.validate();
                         _ = try pdt.add(self, .constrain);
                     },
                     .zonedDateTime => |zdt| {

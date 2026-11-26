@@ -24,9 +24,6 @@ fn epochUnchecked(dt: PDT, ctx: Context) E!i128 {
     return @as(i128, cal.toEpochDay(dt.date.iso_year, dt.date.iso_month, dt.date.iso_day)) * day_ns + dt.time.totalNanoseconds();
 }
 fn at(start: PDT, d: D, ctx: Context) E!i128 {
-    if (ctx.zone != null) {
-        return epochUnchecked(.{ .date = try start.date.addUnchecked(d, .constrain), .time = start.time }, ctx);
-    }
     return epoch(.{ .date = try start.date.add(d, .constrain), .time = start.time }, ctx);
 }
 fn dateOnly(d: D) D {
@@ -100,7 +97,7 @@ fn window(start: PDT, origin: i128, target: i128, raw: D, sign: i128, unit: r.Un
     // `low` can still include a balanced year/month/week prefix, which must
     // be applied before establishing the rounding window.
     const low_epoch = if (low.blank()) origin else try at(start, low, ctx);
-    const high_epoch = if (!shift and increment == 1 and target == low_epoch)
+    const high_epoch = if (ctx.zone == null and !shift and increment == 1 and target == low_epoch)
         low_epoch + sign * day_ns
     else
         try at(start, high, ctx);
@@ -124,6 +121,7 @@ pub fn difference(start: PDT, end: PDT, origin: i128, target: i128, options: r.R
     var raw = try rawDifference(start, end, origin, target, units.largest, ctx);
     const sign: i128 = if (target < origin) -1 else 1;
     const smallest = units.smallest;
+    if (smallest == .nanosecond and options.roundingIncrement == 1) return raw;
     var nudged = target;
     var expanded = false;
     if (smallest == .year or smallest == .month or smallest == .week or (smallest == .day and ctx.zone != null)) {
