@@ -44,7 +44,7 @@ pub fn rawDifference(start: PDT, end: PDT, origin: i128, target: i128, largest: 
     return D.init(raw.years, raw.months, raw.weeks, raw.days, time.hours, time.minutes, time.seconds, time.milliseconds, time.microseconds, time.nanoseconds);
 }
 const Window = struct { low: D, high: D, lowEpoch: i128, highEpoch: i128, rank: i128 };
-fn window(start: PDT, origin: i128, raw: D, sign: i128, unit: r.Unit, increment: u32, shift: bool, ctx: Context) E!Window {
+fn window(start: PDT, origin: i128, target: i128, raw: D, sign: i128, unit: r.Unit, increment: u32, shift: bool, ctx: Context) E!Window {
     var low: D = .{};
     var value: i128 = 0;
     switch (unit) {
@@ -90,7 +90,12 @@ fn window(start: PDT, origin: i128, raw: D, sign: i128, unit: r.Unit, increment:
     // `value == 0` only says the current *smallest* unit has no residue.
     // `low` can still include a balanced year/month/week prefix, which must
     // be applied before establishing the rounding window.
-    return .{ .low = low, .high = high, .lowEpoch = if (low.blank()) origin else try at(start, low, ctx), .highEpoch = try at(start, high, ctx), .rank = value };
+    const low_epoch = if (low.blank()) origin else try at(start, low, ctx);
+    const high_epoch = if (!shift and increment == 1 and target == low_epoch)
+        low_epoch + sign * day_ns
+    else
+        try at(start, high, ctx);
+    return .{ .low = low, .high = high, .lowEpoch = low_epoch, .highEpoch = high_epoch, .rank = value };
 }
 pub fn total(start: PDT, end: PDT, origin: i128, target: i128, unit: r.Unit, ctx: Context) E!f64 {
     if (origin == target) return 0;
@@ -98,8 +103,8 @@ pub fn total(start: PDT, end: PDT, origin: i128, target: i128, unit: r.Unit, ctx
     if (ctx.zone == null and (unit == .day or unit == .week)) return @floatCast(@as(f128, @floatFromInt(target - origin)) / @as(f128, @floatFromInt(if (unit == .week) 7 * @as(i128, day_ns) else @as(i128, day_ns))));
     const raw = try rawDifference(start, end, origin, target, unit, ctx);
     const sign: i128 = if (target < origin) -1 else 1;
-    var w = try window(start, origin, raw, sign, unit, 1, false, ctx);
-    if (target < @min(w.lowEpoch, w.highEpoch) or target > @max(w.lowEpoch, w.highEpoch)) w = try window(start, origin, raw, sign, unit, 1, true, ctx);
+    var w = try window(start, origin, target, raw, sign, unit, 1, false, ctx);
+    if (target < @min(w.lowEpoch, w.highEpoch) or target > @max(w.lowEpoch, w.highEpoch)) w = try window(start, origin, target, raw, sign, unit, 1, true, ctx);
     const denominator = w.highEpoch - w.lowEpoch;
     const numerator = w.rank * denominator + (target - w.lowEpoch) * sign;
     return @floatCast(@as(f128, @floatFromInt(numerator)) / @as(f128, @floatFromInt(denominator)));
@@ -113,8 +118,8 @@ pub fn difference(start: PDT, end: PDT, origin: i128, target: i128, options: r.R
     var nudged = target;
     var expanded = false;
     if (smallest == .year or smallest == .month or smallest == .week or (smallest == .day and ctx.zone != null)) {
-        var w = try window(start, origin, raw, sign, smallest, options.roundingIncrement, false, ctx);
-        if (target < @min(w.lowEpoch, w.highEpoch) or target > @max(w.lowEpoch, w.highEpoch)) w = try window(start, origin, raw, sign, smallest, options.roundingIncrement, true, ctx);
+        var w = try window(start, origin, target, raw, sign, smallest, options.roundingIncrement, false, ctx);
+        if (target < @min(w.lowEpoch, w.highEpoch) or target > @max(w.lowEpoch, w.highEpoch)) w = try window(start, origin, target, raw, sign, smallest, options.roundingIncrement, true, ctx);
         const width: i128 = @intCast(@abs(w.highEpoch - w.lowEpoch));
         const progress = @as(i128, @intCast(@abs(target - w.lowEpoch)));
         const candidate = w.rank * width + sign * progress * options.roundingIncrement;
@@ -124,7 +129,7 @@ pub fn difference(start: PDT, end: PDT, origin: i128, target: i128, options: r.R
         nudged = if (expanded) w.highEpoch else w.lowEpoch;
     } else {
         var base = dateOnly(raw);
-        base.days = 0;
+        if (ctx.zone == null or r.isTimeUnit(units.largest)) base.days = 0;
         const baseEpoch = if (base.blank()) origin else try at(start, base, ctx);
         var remainder = target - baseEpoch;
         const quantum = if (smallest == .day) day_ns else PT.nsPerUnit(smallest);
@@ -142,14 +147,16 @@ pub fn difference(start: PDT, end: PDT, origin: i128, target: i128, options: r.R
                 mid.days = @floatFromInt(days);
                 midEpoch = try at(start, mid, ctx);
             }
-            var next = mid;
-            next.days = @floatFromInt(days + sign);
-            var nextEpoch = try at(start, next, ctx);
-            while ((nudged - nextEpoch) * sign >= 0) {
-                days += sign;
-                midEpoch = nextEpoch;
+            if (nudged != target) {
+                var next = mid;
                 next.days = @floatFromInt(days + sign);
-                nextEpoch = try at(start, next, ctx);
+                var nextEpoch = try at(start, next, ctx);
+                while ((nudged - nextEpoch) * sign >= 0) {
+                    days += sign;
+                    midEpoch = nextEpoch;
+                    next.days = @floatFromInt(days + sign);
+                    nextEpoch = try at(start, next, ctx);
+                }
             }
             base.days = @floatFromInt(days);
             remainder = nudged - midEpoch;

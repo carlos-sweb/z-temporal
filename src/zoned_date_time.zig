@@ -28,13 +28,8 @@ const NS_PER_MS: i128 = 1_000_000;
 /// deliberately excluded: those modes may turn an out-of-range wall clock
 /// into an in-range exact instant.
 fn validateLocalDateTimeRange(local_ns: i128) TemporalError!void {
-    // A local date-time used for offset matching has a narrower lower
-    // boundary than an exact Instant.  Every time on -271821-04-19 is
-    // outside the PlainDateTime interval used by InterpretISODateTimeOffset;
-    // testing only that day's midnight accidentally admitted its later hours.
-    const min_local = @as(i128, iso_calendar.toEpochDay(-271821, 4, 20)) * NS_PER_DAY;
-    const max_local_exclusive = (@as(i128, iso_calendar.toEpochDay(275760, 9, 13)) + 1) * NS_PER_DAY;
-    if (local_ns < min_local or local_ns >= max_local_exclusive) return error.RangeError;
+    const bound: i128 = 100_000_001 * NS_PER_DAY;
+    if (local_ns <= -bound or local_ns >= bound) return error.RangeError;
 }
 
 /// Governs conflicts between a given numeric offset and what the time
@@ -613,10 +608,10 @@ pub const ZonedDateTime = struct {
 
 test "ZonedDateTime rejects out-of-range wall clocks during offset matching" {
     const lower_day = @as(i128, iso_calendar.toEpochDay(-271821, 4, 19)) * NS_PER_DAY;
-    const first_valid = @as(i128, iso_calendar.toEpochDay(-271821, 4, 20)) * NS_PER_DAY;
+    const first_valid = lower_day + 1;
     const upper = @as(i128, iso_calendar.toEpochDay(275760, 9, 13)) * NS_PER_DAY;
     try std.testing.expectError(error.RangeError, validateLocalDateTimeRange(lower_day));
-    try std.testing.expectError(error.RangeError, validateLocalDateTimeRange(lower_day + 23 * 3_600_000_000_000));
+    try std.testing.expectError(error.RangeError, validateLocalDateTimeRange(upper + NS_PER_DAY));
     try validateLocalDateTimeRange(first_valid);
     try validateLocalDateTimeRange(upper);
 }

@@ -218,7 +218,7 @@ pub const Duration = struct {
     /// combined total-nanoseconds value.
     pub const RelativeTo = union(enum) { plainDate: plain_date.PlainDate, plainDateTime: plain_date_time.PlainDateTime, zonedDateTime: @import("zoned_date_time.zig").ZonedDateTime };
     pub const CompareOptions = struct { relativeTo: ?RelativeTo = null, allocator: std.mem.Allocator = std.heap.page_allocator, io: ?std.Io = null };
-    pub const RoundOptions = struct { relativeTo: ?RelativeTo = null, largestUnit: ?rounding.Unit = null, smallestUnit: ?rounding.Unit = null, roundingIncrement: u32 = 1, roundingMode: rounding.RoundingMode = .halfExpand, allocator: std.mem.Allocator = std.heap.page_allocator, io: ?std.Io = null };
+    pub const RoundOptions = struct { relativeTo: ?RelativeTo = null, largestUnit: ?rounding.Unit = null, hasLargestUnit: bool = false, smallestUnit: ?rounding.Unit = null, roundingIncrement: u32 = 1, roundingMode: rounding.RoundingMode = .halfExpand, allocator: std.mem.Allocator = std.heap.page_allocator, io: ?std.Io = null };
     pub const TotalOptions = struct { relativeTo: ?RelativeTo = null, unit: rounding.Unit, allocator: std.mem.Allocator = std.heap.page_allocator, io: ?std.Io = null };
     fn anchor(rt: RelativeTo, allocator: std.mem.Allocator, io: ?std.Io) TemporalError!plain_date_time.PlainDateTime {
         return switch (rt) {
@@ -238,6 +238,9 @@ pub const Duration = struct {
         try a.validate();
         try b.validate();
         if (fieldsEqual(a, b)) return .eq;
+        if (!a.hasCalendarUnits() and !b.hasCalendarUnits() and a.days == 0 and b.days == 0) {
+            return std.math.order(a.totalTimeNanoseconds(), b.totalTimeNanoseconds());
+        }
         if (options.relativeTo) |rt| return std.math.order(try endpoint(a, rt, options.allocator, options.io), try endpoint(b, rt, options.allocator, options.io));
         if (a.hasCalendarUnits() or b.hasCalendarUnits()) return error.RangeError;
         return std.math.order(a.totalTimeNanoseconds(), b.totalTimeNanoseconds());
@@ -383,7 +386,7 @@ pub const Duration = struct {
     pub fn round(self: Duration, options: RoundOptions) TemporalError!Duration {
         try self.validate();
         const ro: rounding.RoundOptions = .{ .largestUnit = options.largestUnit, .smallestUnit = options.smallestUnit, .roundingIncrement = options.roundingIncrement, .roundingMode = options.roundingMode };
-        if (options.smallestUnit == null and options.largestUnit == null) return error.RangeError;
+        if (options.smallestUnit == null and options.largestUnit == null and !options.hasLargestUnit) return error.RangeError;
         const largest = self.resolvedLargestForRound(ro);
         const smallest = options.smallestUnit orelse .nanosecond;
         if (@backingInt(largest) > @backingInt(smallest)) return error.RangeError;
@@ -393,6 +396,12 @@ pub const Duration = struct {
         // the start date, not an independently balanceable fixed radix.
         if (options.roundingIncrement != 1 and isCalendarRoundingUnit(smallest) and largest != smallest) return error.RangeError;
         if (options.relativeTo) |rt| {
+            if (self.blank()) {
+                if (rt == .zonedDateTime and @backingInt(smallest) > @backingInt(rounding.Unit.day)) {
+                    _ = try rt.zonedDateTime.hoursInDay(options.allocator, options.io orelse return error.TypeError);
+                }
+                return .{};
+            }
             const start = try anchor(rt, options.allocator, options.io);
             const target = try endpoint(self, rt, options.allocator, options.io);
             const rel = @import("relative.zig");
@@ -403,7 +412,11 @@ pub const Duration = struct {
                 .zonedDateTime => |value| {
                     ctx.zone = value.timeZoneId();
                     origin = value.epochNs;
-                    end = try (try value.add(options.allocator, options.io.?, self, .constrain)).toPlainDateTime(options.allocator, options.io.?);
+                    const end_zdt = try value.add(options.allocator, options.io.?, self, .constrain);
+                    if (@backingInt(smallest) > @backingInt(rounding.Unit.day)) {
+                        _ = try end_zdt.hoursInDay(options.allocator, options.io.?);
+                    }
+                    end = try end_zdt.toPlainDateTime(options.allocator, options.io.?);
                 },
                 else => {
                     origin = try rel.epoch(start, .{});
@@ -421,6 +434,25 @@ pub const Duration = struct {
         try self.validate();
         const rel = @import("relative.zig");
         if (options.relativeTo) |rt| {
+            if (self.blank()) {
+                if (rt == .zonedDateTime) {
+                    const zdt = rt.zonedDateTime;
+                    if (@backingInt(options.unit) >= @backingInt(rounding.Unit.day)) {
+                        _ = try zdt.hoursInDay(options.allocator, options.io orelse return error.TypeError);
+                    } else {
+                        const start = try anchor(rt, options.allocator, options.io);
+                        var step_d: Duration = .{};
+                        switch (options.unit) {
+                            .year => step_d.years = 1,
+                            .month => step_d.months = 1,
+                            .week => step_d.weeks = 1,
+                            else => unreachable,
+                        }
+                        _ = try rel.epoch(.{ .date = try start.date.add(step_d, .constrain), .time = start.time }, .{ .allocator = options.allocator, .io = options.io, .zone = zdt.timeZoneId() });
+                    }
+                }
+                return 0;
+            }
             const start = try anchor(rt, options.allocator, options.io);
             const target = try endpoint(self, rt, options.allocator, options.io);
             var ctx: rel.Context = .{ .allocator = options.allocator, .io = options.io };
@@ -472,13 +504,15 @@ pub const Duration = struct {
         if (p.minute) return error.RangeError;
         var value = self;
         if (options.smallestUnit != null or options.fractionalSecondDigits != null) {
-            const ns = integer(self.seconds) * 1_000_000_000 + integer(self.milliseconds) * 1_000_000 + integer(self.microseconds) * 1_000 + integer(self.nanoseconds);
             const unit = @import("plain_time.zig").nsPerUnit(p.unit);
-            const rounded = rounding.roundRatioToIncrement(ns, unit, p.increment, options.roundingMode) * unit;
-            value.seconds = @floatFromInt(@divTrunc(rounded, 1_000_000_000));
-            value.milliseconds = 0;
-            value.microseconds = 0;
-            value.nanoseconds = @floatFromInt(@rem(rounded, 1_000_000_000));
+            const rounded = rounding.roundRatioToIncrement(self.totalTimeNanoseconds(), unit, p.increment, options.roundingMode) * unit;
+            const target_rank = @min(self.largestUnitRank(), 3);
+            var balanced = try fromNanosecondsAtRank(rounded, target_rank);
+            balanced.years = self.years;
+            balanced.months = self.months;
+            balanced.weeks = self.weeks;
+            try balanced.validate();
+            value = balanced;
         }
         const raw = try value.formatDefault(allocator);
         defer allocator.free(raw);
