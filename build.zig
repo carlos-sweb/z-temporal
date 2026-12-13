@@ -9,6 +9,9 @@ pub fn build(b: *std.Build) void {
     build_options.addOption([]const u8, "tzdataDirectory", tzdata_directory);
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const strip = optimize != .debug;
+    const Linkage = enum { static, dynamic, both };
+    const linkage = b.option(Linkage, "linkage", "Library linkage for `zig build lib` (static, dynamic, or both; default: both)") orelse .both;
 
     const zdate_dep = b.dependency("zdate", .{ .target = target, .optimize = optimize });
     const zdate_module = zdate_dep.module("zdate");
@@ -105,5 +108,82 @@ pub fn build(b: *std.Build) void {
     compare.addArtifactArg(parity);
     if (intl) compare.addArg("intl");
     b.step("test-parity", "Compare Temporal behavior with Node").dependOn(&compare.step);
+
+    // C-ABI v1 libraries (`zig build lib -Dlinkage=static|dynamic|both -Doptimize=ReleaseFast`)
+    const lib_step = b.step("lib", "Build libztemporal (.a/.lib/.so/.dll) + install include/ztemporal.h");
+    if (linkage == .static or linkage == .both) {
+        const static_mod = b.createModule(.{
+            .root_source_file = b.path("src/c_api.zig"),
+            .target = target,
+            .optimize = optimize,
+            .strip = strip,
+            .pic = true,
+        });
+        static_mod.addImport("zdate", zdate_module);
+        static_mod.addOptions("build_options", build_options);
+        const static_lib = b.addLibrary(.{
+            .name = "ztemporal",
+            .root_module = static_mod,
+            .linkage = .static,
+        });
+        static_lib.installHeader(b.path("include/ztemporal.h"), "ztemporal.h");
+        lib_step.dependOn(&b.addInstallArtifact(static_lib, .{}).step);
+    }
+    if (linkage == .dynamic or linkage == .both) {
+        const shared_mod = b.createModule(.{
+            .root_source_file = b.path("src/c_api.zig"),
+            .target = target,
+            .optimize = optimize,
+            .strip = strip,
+            .pic = true,
+            .link_libc = true,
+        });
+        shared_mod.addImport("zdate", zdate_module);
+        shared_mod.addOptions("build_options", build_options);
+        const shared_lib = b.addLibrary(.{
+            .name = "ztemporal",
+            .root_module = shared_mod,
+            .linkage = .dynamic,
+            .version = .{ .major = 0, .minor = 3, .patch = 0 },
+        });
+        shared_lib.installHeader(b.path("include/ztemporal.h"), "ztemporal.h");
+        lib_step.dependOn(&b.addInstallArtifact(shared_lib, .{}).step);
+    }
+
+    // Real C-ABI integration test (`zig build test-c`)
+    const test_c_step = b.step("test-c", "Compile and run tests/c_abi_test.c against libztemporal.a");
+    {
+        const c_static_mod = b.createModule(.{
+            .root_source_file = b.path("src/c_api.zig"),
+            .target = target,
+            .optimize = optimize,
+            .pic = true,
+        });
+        c_static_mod.addImport("zdate", zdate_module);
+        c_static_mod.addOptions("build_options", build_options);
+        const c_static_lib = b.addLibrary(.{
+            .name = "ztemporal",
+            .root_module = c_static_mod,
+            .linkage = .static,
+        });
+        const c_exe = b.addExecutable(.{
+            .name = "ztemporal_c_abi_test",
+            .root_module = b.createModule(.{
+                .target = target,
+                .optimize = optimize,
+                .link_libc = true,
+            }),
+        });
+        c_exe.root_module.addCSourceFile(.{
+            .file = b.path("tests/c_abi_test.c"),
+            .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" },
+        });
+        c_exe.root_module.addIncludePath(b.path("include"));
+        c_exe.root_module.linkLibrary(c_static_lib);
+        const run_c = b.addRunArtifact(c_exe);
+        test_c_step.dependOn(&run_c.step);
+        test_step.dependOn(&run_c.step);
+    }
+
     b.default_step = test_step;
 }
